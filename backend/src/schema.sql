@@ -47,6 +47,22 @@ alter table users add column if not exists style_memo text;          -- distille
 alter table users add column if not exists style_samples jsonb;      -- the 1-3 sent emails the memo was distilled from
 alter table users add column if not exists profile_updated_at timestamptz;
 
+-- Usage events (P2): labels/lengths only, never content (created lazily too).
+create table if not exists events (
+  id          bigint generated always as identity primary key,
+  user_id     uuid not null references users(id) on delete cascade,
+  created_at  timestamptz not null default now(),
+  platform    text,        -- windows | macos | android
+  mode        text,        -- dictation | dictation+polish | assistant
+  app_name    text,        -- focused app at insertion (no content)
+  outcome     text,        -- inserted_ax | inserted_paste | insert_failed | empty | draft_failed
+  had_context boolean,     -- was screen context readable
+  draft_chars int,         -- length of inserted text (count only)
+  latency_ms  int          -- transcript-done -> inserted
+);
+create index if not exists events_user_time on events (user_id, created_at);
+create index if not exists events_time on events (created_at);
+
 -- Website beta signups (created lazily by the backend as well; listed here for reference).
 create table if not exists beta_requests (
   email      text not null,

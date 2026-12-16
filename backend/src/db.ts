@@ -207,6 +207,56 @@ export async function bumpUsage(userId: string): Promise<number> {
 }
 
 /**
+ * Usage events (P2 learning loop + founder dashboard). PRIVACY: an event is
+ * labels and lengths only — mode, app name, outcome, character count — never
+ * message content, transcripts, or screen text. Table created lazily like the
+ * other additive migrations.
+ */
+export interface UsageEvent {
+  platform?: string | null;
+  mode?: string | null;
+  appName?: string | null;
+  outcome?: string | null;
+  hadContext?: boolean | null;
+  draftChars?: number | null;
+  latencyMs?: number | null;
+}
+
+let eventsReady: Promise<void> | undefined;
+function ensureEventsTable(): Promise<void> {
+  return (eventsReady ??= (async () => {
+    await sql()`
+      create table if not exists events (
+        id         bigint generated always as identity primary key,
+        user_id    uuid not null references users(id) on delete cascade,
+        created_at timestamptz not null default now(),
+        platform   text,
+        mode       text,
+        app_name   text,
+        outcome    text,
+        had_context boolean,
+        draft_chars int,
+        latency_ms  int
+      )
+    `;
+    await sql()`create index if not exists events_user_time on events (user_id, created_at)`;
+    await sql()`create index if not exists events_time on events (created_at)`;
+  })().catch((e) => {
+    eventsReady = undefined;
+    throw e;
+  }));
+}
+
+export async function insertEvent(userId: string, e: UsageEvent): Promise<void> {
+  await ensureEventsTable();
+  await sql()`
+    insert into events (user_id, platform, mode, app_name, outcome, had_context, draft_chars, latency_ms)
+    values (${userId}, ${e.platform ?? null}, ${e.mode ?? null}, ${e.appName ?? null},
+            ${e.outcome ?? null}, ${e.hadContext ?? null}, ${e.draftChars ?? null}, ${e.latencyMs ?? null})
+  `;
+}
+
+/**
  * Website beta signups (email only, no account). The table is created lazily so a deploy
  * never has to coordinate with a manual schema migration; schema.sql documents it too.
  */

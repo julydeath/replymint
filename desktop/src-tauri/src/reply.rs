@@ -38,6 +38,24 @@ pub async fn clean_dictation(
     post_reply(backend_url, token, ctx, "dictate", transcript).await
 }
 
+/// Fire-and-forget usage event (P2 learning loop). PRIVACY: labels and lengths
+/// only — never transcripts, drafts, or screen text. Failures are ignored;
+/// telemetry must never affect dictation.
+pub async fn report_event(backend_url: &str, token: &str, body: serde_json::Value) {
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+    else {
+        return;
+    };
+    let _ = client
+        .post(format!("{}/v1/events", backend_url.trim_end_matches('/')))
+        .bearer_auth(token)
+        .json(&body)
+        .send()
+        .await;
+}
+
 /// One draft from the backend. Personal mode: stateless, nothing persisted.
 async fn post_reply(
     backend_url: &str,

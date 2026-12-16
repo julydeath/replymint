@@ -10,6 +10,7 @@ import {
   bumpUsage,
   getProfile,
   insertBetaRequest,
+  insertEvent,
   pingDb,
   saveProfile,
   todaySttUsage,
@@ -155,6 +156,38 @@ app.post("/v1/profile", requireAuth, async (c) => {
   });
   const profile = await getProfile(c.var.user.id);
   return c.json({ ...profile, memoUpdated: memo !== undefined, memoError });
+});
+
+/**
+ * POST /v1/events — the learning loop's raw material (P2). One row per
+ * dictation cycle: what mode, which app, how it landed. Labels and lengths
+ * only — the schema has no column that could hold content. Fire-and-forget
+ * from clients; errors are 200-swallowed so telemetry can never break dictation.
+ */
+const EventSchema = z.object({
+  platform: z.enum(["windows", "macos", "android"]).nullish(),
+  mode: z.string().max(32).nullish(),
+  appName: z.string().max(120).nullish(),
+  outcome: z.string().max(32).nullish(),
+  hadContext: z.boolean().nullish(),
+  draftChars: z.number().int().min(0).max(1_000_000).nullish(),
+  latencyMs: z.number().int().min(0).max(600_000).nullish(),
+});
+app.post("/v1/events", requireAuth, async (c) => {
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ ok: false }, 200);
+  }
+  const parsed = EventSchema.safeParse(body);
+  if (!parsed.success) return c.json({ ok: false }, 200);
+  try {
+    await insertEvent(c.var.user.id, parsed.data);
+  } catch (e) {
+    console.error("event insert failed:", (e as Error).message);
+  }
+  return c.json({ ok: true });
 });
 
 /**

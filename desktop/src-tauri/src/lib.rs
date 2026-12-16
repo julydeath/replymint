@@ -179,6 +179,11 @@ fn safe_toggle(app: &AppHandle) {
     }
 }
 
+/// Thin wrapper so event sends can be spawned without borrowing cfg.
+async fn event_post(backend_url: String, token: String, body: serde_json::Value) {
+    reply::report_event(&backend_url, &token, body).await;
+}
+
 fn show_settings(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("settings") {
         let _ = w.show();
@@ -309,12 +314,19 @@ fn toggle_dictation(app: &AppHandle) {
             rec.stop();
         }
 
+        let platform = if cfg!(windows) { "windows" } else { "macos" };
         match result {
             Ok(()) => {
                 let transcript = done_text.unwrap_or_default();
                 if transcript.is_empty() {
                     emit_ui(&app, "done", "");
+                    tauri::async_runtime::spawn(event_post(
+                        cfg.backend_url.clone(),
+                        cfg.token.clone(),
+                        json!({ "platform": platform, "mode": mode_label, "outcome": "empty" }),
+                    ));
                 } else {
+                    let gen_start = std::time::Instant::now();
                     emit_ui(&app, "done", &transcript);
                     let mut context = lock_or_recover(&app.state::<AppState>().context).take();
 
@@ -395,10 +407,21 @@ fn toggle_dictation(app: &AppHandle) {
                         transcript
                     };
 
+                    let draft_chars = text.chars().count();
+                    let app_name = context.as_ref().map(|c| c.app_name.clone()).unwrap_or_default();
+                    let had_context = context
+                        .as_ref()
+                        .map_or(false, |c| !c.lines.is_empty() || c.focused_text.is_some());
+
                     let inserted =
                         tauri::async_runtime::spawn_blocking(move || insert::insert_text(&text))
                             .await
                             .unwrap_or_else(|e| Err(e.to_string()));
+                    let outcome = match &inserted {
+                        Ok(insert::Insertion::Ax) => "inserted_ax",
+                        Ok(insert::Insertion::Paste) => "inserted_paste",
+                        Err(_) => "insert_failed",
+                    };
                     match inserted {
                         Ok(how) => {
                             let label = match (label_ok, how) {
@@ -410,6 +433,22 @@ fn toggle_dictation(app: &AppHandle) {
                         }
                         Err(e) => emit_ui(&app, "error", &e),
                     }
+
+                    // P2 learning loop: one row per cycle — labels and lengths
+                    // only, never content. Fire-and-forget off the hot path.
+                    tauri::async_runtime::spawn(event_post(
+                        cfg.backend_url.clone(),
+                        cfg.token.clone(),
+                        json!({
+                            "platform": platform,
+                            "mode": mode_label,
+                            "appName": app_name,
+                            "outcome": outcome,
+                            "hadContext": had_context,
+                            "draftChars": draft_chars,
+                            "latencyMs": gen_start.elapsed().as_millis() as u64,
+                        }),
+                    ));
                 }
                 set_tray_title(&app, None);
                 emit_ui(&app, "state", "idle");
