@@ -133,12 +133,41 @@
 
     label { display: block; font-size: 12px; color: var(--ink-dim); margin: 12px 0 5px; }
     label:first-of-type { margin-top: 0; }
-    input {
+    input, textarea {
       width: 100%; padding: 10px 12px; border-radius: 12px;
       border: 1px solid var(--stroke); background: var(--bg2); color: var(--ink);
       font: inherit; font-size: 13px;
     }
-    input:focus { outline: none; border-color: rgba(43,230,160,.5); }
+    input:focus, textarea:focus { outline: none; border-color: rgba(43,230,160,.5); }
+    textarea { resize: vertical; min-height: 104px; font-size: 12.5px; line-height: 1.45; user-select: text; }
+
+    /* Profile: role chips + style memo */
+    #roles { display: flex; flex-wrap: wrap; gap: 6px; }
+    .role-chip {
+      padding: 6px 13px; border-radius: 999px; cursor: pointer;
+      border: 1px solid var(--stroke); background: var(--bg2);
+      color: var(--ink-dim); font: 500 12px "Inter";
+      transition: all 140ms ease;
+    }
+    .role-chip.on {
+      background: rgba(43,230,160,.12); color: var(--mint);
+      border-color: rgba(43,230,160,.4);
+    }
+    #style-state { font-size: 12px; color: var(--ink-dim); margin-top: 10px; min-height: 16px; }
+    #style-memo {
+      margin-top: 8px; padding: 10px 12px; border-radius: 12px;
+      background: var(--bg2); border: 1px solid var(--stroke);
+      font-size: 12px; color: var(--ink-dim); white-space: pre-wrap; user-select: text;
+    }
+    /* Neutralize the Advanced-accordion summary styling for the inline memo toggle. */
+    #memo-details { margin-bottom: 0; }
+    #memo-details summary, #memo-details[open] summary {
+      cursor: pointer; font-size: 12px; color: var(--ink-faint); margin-top: 8px;
+      list-style: none; padding: 0; border: none; background: none;
+      text-transform: none; letter-spacing: normal; font-weight: 500; border-radius: 0;
+    }
+    #memo-details summary::after { content: none; }
+    #memo-details summary::-webkit-details-marker { display: none; }
 
     details { margin-bottom: 12px; }
     details > summary {
@@ -225,6 +254,22 @@
     </div>
   </div>
 
+  <div class="card hidden" id="profile-card">
+    <div class="eyebrow">Your voice</div>
+    <label style="margin-top: 0">What do you do? Drafts adapt to your work.</label>
+    <div id="roles"></div>
+    <label for="samples">Teach it how you write — paste 1–3 emails you've sent, separated by a line with just <b>---</b></label>
+    <textarea id="samples" spellcheck="false" placeholder="Hi Arjun,&#10;Thanks for taking the time today…&#10;---&#10;Hi Sneha,&#10;Thank you for your interest in…"></textarea>
+    <div class="row">
+      <button class="ghost" id="learn-style">Learn my style</button>
+    </div>
+    <div id="style-state"></div>
+    <details id="memo-details" class="hidden">
+      <summary>See what it learned ▸</summary>
+      <div id="style-memo"></div>
+    </details>
+  </div>
+
   <div class="card">
     <div class="eyebrow">Hotkey</div>
     <div class="row" style="margin-top: 0">
@@ -281,10 +326,13 @@
 
     const renderSignedOut = () => {
       show("hero", true); show("account", false); show("usage", false);
+      show("profile-card", false);
       $("avatar").style.display = "none";
     };
     const renderAccount = (email, me) => {
       show("hero", false); show("account", true); show("usage", true);
+      show("profile-card", true);
+      loadProfile();
       $("email").textContent = email;
       $("avatar").style.display = "flex";
       $("avatar").textContent = (email[0] || "?").toUpperCase();
@@ -378,6 +426,83 @@
       const on = !$("polish").classList.contains("on");
       $("polish").classList.toggle("on", on);
       applyNow({ clean_dictation: on }, on ? "Dictation polish on." : "Dictation polish off.");
+    };
+
+    // ---- Profile: role + writing style (P1) ------------------------------
+    const ROLES = [
+      ["recruiter", "Recruiter / HR"],
+      ["sales", "Sales"],
+      ["founder", "Founder"],
+      ["support", "Support"],
+      ["other", "Other"],
+    ];
+    let currentRole = null;
+    let profileLoaded = false;
+    const renderRoles = () => {
+      $("roles").innerHTML = "";
+      for (const [id, label] of ROLES) {
+        const b = document.createElement("button");
+        b.className = "role-chip" + (currentRole === id ? " on" : "");
+        b.textContent = label;
+        b.onclick = async () => {
+          currentRole = id;
+          renderRoles();
+          try {
+            await invoke("save_profile", { role: id });
+            status(`Got it — drafts now assume ${label}.`, "", true);
+          } catch (e) { status(String(e), "err"); }
+        };
+        $("roles").appendChild(b);
+      }
+    };
+    const renderStyle = (p) => {
+      const memo = (p.styleMemo || "").trim();
+      if (memo) {
+        $("style-state").textContent = `Style learned ✓ — drafts are written in your voice.`;
+        $("style-memo").textContent = memo;
+        show("memo-details", true);
+        $("learn-style").textContent = "Re-learn my style";
+      } else {
+        $("style-state").textContent = "No style yet — drafts use a neutral professional voice.";
+        show("memo-details", false);
+        $("learn-style").textContent = "Learn my style";
+      }
+    };
+    const loadProfile = async () => {
+      if (profileLoaded) return; // sign-in rerenders shouldn't refetch every focus
+      try {
+        const p = await invoke("fetch_profile");
+        profileLoaded = true;
+        currentRole = p.role || null;
+        renderRoles();
+        renderStyle(p);
+      } catch { renderRoles(); }
+    };
+    $("learn-style").onclick = async () => {
+      const samples = $("samples").value
+        .split(/^\s*---\s*$/m)
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 40)
+        .slice(0, 3);
+      if (!samples.length) {
+        return status("Paste at least one real email you've sent (a few sentences).", "warn");
+      }
+      const btn = $("learn-style");
+      btn.disabled = true; btn.textContent = "Learning your style…";
+      try {
+        const p = await invoke("save_profile", { sampleEmails: samples });
+        renderStyle(p);
+        status(
+          p.memoError
+            ? "Samples saved, but style analysis is busy — it will retry next time you save."
+            : "Done — from now on, drafts sound like you.",
+          p.memoError ? "warn" : "",
+          true
+        );
+        if (!p.memoError) $("samples").value = "";
+      } catch (e) { status(String(e), "err"); }
+      btn.disabled = false;
+      btn.textContent = ($("style-memo").textContent || "").trim() ? "Re-learn my style" : "Learn my style";
     };
 
     // ---- Hotkey: click the field, press a combo, it saves + registers ----

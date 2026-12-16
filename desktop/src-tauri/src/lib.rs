@@ -86,6 +86,8 @@ pub fn run() {
             sign_in,
             sign_out,
             fetch_me,
+            fetch_profile,
+            save_profile,
             hotkey_status,
             diagnostics_path
         ])
@@ -450,6 +452,30 @@ async fn test_backend() -> Result<String, String> {
 #[tauri::command]
 fn toggle(app: AppHandle) {
     safe_toggle(&app);
+}
+
+/// Personalization (P1): the stored role + writing-style profile. The UI gets
+/// the backend's JSON untouched.
+#[tauri::command]
+async fn fetch_profile() -> Result<serde_json::Value, String> {
+    let cfg = settings::load();
+    if cfg.token.is_empty() {
+        return Err("unauthorized".into());
+    }
+    auth::fetch_profile(&cfg.backend_url, &cfg.token).await
+}
+
+/// Save role and/or writing samples; the backend distills the style memo.
+#[tauri::command]
+async fn save_profile(
+    role: Option<String>,
+    sample_emails: Option<Vec<String>>,
+) -> Result<serde_json::Value, String> {
+    let cfg = settings::load();
+    if cfg.token.is_empty() {
+        return Err("unauthorized".into());
+    }
+    auth::save_profile(&cfg.backend_url, &cfg.token, role, sample_emails).await
 }
 
 /// Settings polls this after load/save: Some(reason) while the hotkey isn't
