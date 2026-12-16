@@ -227,7 +227,11 @@
 
   <div class="card">
     <div class="eyebrow">Hotkey</div>
-    <input id="hotkey" spellcheck="false" placeholder="alt+space" />
+    <div class="row" style="margin-top: 0">
+      <input id="hotkey" readonly spellcheck="false" placeholder="click, then press keys" style="cursor: pointer" />
+      <button class="ghost" id="hotkey-reset" style="flex: none">Reset</button>
+    </div>
+    <div id="hotkey-note" style="font-size: 12px; color: var(--ink-dim); margin-top: 9px; min-height: 16px"></div>
   </div>
 
   <!-- macOS-only: Windows UIA needs no grant, so the whole card hides there. -->
@@ -255,6 +259,7 @@
 
   <div id="status"></div>
   <div id="transcript"></div>
+  <div id="diag" style="margin-top: 10px; font-size: 11px; color: var(--ink-faint); user-select: text"></div>
 
   <script>
     const { invoke } = window.__TAURI__.core;
@@ -375,14 +380,71 @@
       applyNow({ clean_dictation: on }, on ? "Dictation polish on." : "Dictation polish off.");
     };
 
-    // ---- Hotkey (applies on change) + Advanced ---------------------------
-    // Alt+Space is the window-menu key on Windows — the default differs (settings.rs).
+    // ---- Hotkey: click the field, press a combo, it saves + registers ----
     const IS_WIN = navigator.userAgent.includes("Windows");
-    const DEFAULT_HOTKEY = IS_WIN ? "ctrl+alt+space" : "alt+space";
-    $("hotkey").placeholder = DEFAULT_HOTKEY;
+    // Defaults avoid combos other popular apps register globally (settings.rs).
+    const DEFAULT_HOTKEY = IS_WIN ? "ctrl+shift+space" : "alt+shift+space";
+    // Combos known to clash: whoever registers second silently loses the key.
+    const KNOWN_TAKEN = IS_WIN
+      ? { "ctrl+alt+space": "the Claude desktop app", "alt+space": "the Windows window menu" }
+      : { "alt+space": "the ChatGPT desktop app" };
     $("ax-card").hidden = IS_WIN;
-    $("hotkey").onchange = () =>
-      applyNow({ hotkey: $("hotkey").value.trim() || DEFAULT_HOTKEY }, "Hotkey saved.");
+
+    // Some(error) while the hotkey isn't live (another app owns it) — the #1
+    // "app looks broken" cause in the field, so it must be impossible to miss.
+    const refreshHotkeyNote = async () => {
+      const note = $("hotkey-note");
+      const err = await invoke("hotkey_status").catch(() => null);
+      const val = $("hotkey").value.trim().toLowerCase();
+      if (err) {
+        note.textContent = `⚠ ${err}`;
+        note.style.color = "var(--warn)";
+      } else if (KNOWN_TAKEN[val]) {
+        note.textContent = `⚠ ${val} is also used by ${KNOWN_TAKEN[val]} — if you use that, record a different combo.`;
+        note.style.color = "var(--warn)";
+      } else {
+        note.textContent = "Press it in any app to start and stop dictation.";
+        note.style.color = "var(--ink-dim)";
+      }
+    };
+    const saveHotkey = (combo) =>
+      applyNow({ hotkey: combo }, `Hotkey saved: ${combo}.`).then(refreshHotkeyNote);
+
+    $("hotkey").onfocus = () => {
+      $("hotkey").dataset.prev = $("hotkey").value;
+      $("hotkey").value = "";
+      $("hotkey").placeholder = "press the key combo…";
+    };
+    $("hotkey").onblur = () => {
+      if (!$("hotkey").value) $("hotkey").value = $("hotkey").dataset.prev || "";
+      $("hotkey").placeholder = "click, then press keys";
+    };
+    $("hotkey").onkeydown = (e) => {
+      e.preventDefault();
+      if (e.key === "Escape") return $("hotkey").blur();
+      let key = e.key.toLowerCase();
+      if (["control", "alt", "shift", "meta"].includes(key)) return; // still holding mods
+      if (key === " ") key = "space";
+      if (!/^[a-z0-9]$|^f([1-9]|1[0-9]|2[0-4])$|^(space|enter|tab)$/.test(key)) {
+        return status("That key can't be a global hotkey — use letters, digits, space or F-keys.", "warn");
+      }
+      const mods = [];
+      if (e.ctrlKey) mods.push("ctrl");
+      if (e.altKey) mods.push("alt");
+      if (e.shiftKey) mods.push("shift");
+      if (e.metaKey) mods.push(IS_WIN ? "super" : "cmd");
+      if (!mods.length) {
+        return status("Add a modifier (Ctrl / Alt / Shift / ⌘) so normal typing never triggers it.", "warn");
+      }
+      const combo = [...mods, key].join("+");
+      $("hotkey").value = combo;
+      $("hotkey").blur();
+      saveHotkey(combo);
+    };
+    $("hotkey-reset").onclick = () => {
+      $("hotkey").value = DEFAULT_HOTKEY;
+      saveHotkey(DEFAULT_HOTKEY);
+    };
 
     $("save-adv").onclick = () =>
       applyNow(
@@ -411,12 +473,16 @@
       $("url").value = s.backend_url;
       $("token").value = s.token;
       $("hotkey").value = s.hotkey;
+      refreshHotkeyNote();
       $("polish").classList.toggle("on", s.clean_dictation !== false);
       mode = s.mode === "assistant" ? "assistant" : "dictation";
       renderMode();
       if (s.token && s.email) renderAccount(s.email, null); // instant, pre-network
       refreshMe();
     });
+    invoke("diagnostics_path")
+      .then((p) => { if (p) $("diag").textContent = `If something misbehaves, send us the log: ${p}`; })
+      .catch(() => {});
     window.addEventListener("focus", refreshMe);
 
     // ---- Live dictation events (unchanged wiring) ------------------------

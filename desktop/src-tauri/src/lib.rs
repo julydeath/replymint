@@ -7,6 +7,7 @@
 mod auth;
 mod ax;
 mod audio;
+mod diag;
 mod insert;
 mod reply;
 mod screen;
@@ -21,9 +22,10 @@ pub(crate) use ax as platform;
 pub(crate) use uia as platform;
 
 use serde_json::json;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager};
@@ -42,7 +44,22 @@ struct AppState {
     context: Mutex<Option<screen::ScreenContext>>,
 }
 
+/// Lock that survives poisoning. Every mutex here guards plain state (an
+/// Option being swapped), so recovering the inner value is always sound —
+/// and one panicked task must never turn every later hotkey press into a
+/// second panic that kills the whole app.
+fn lock_or_recover<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Why the global hotkey isn't live (another app owns the combo, parse error),
+/// or None when registered fine. Settings reads this to warn visibly — a
+/// hotkey that silently does nothing reads as "the app is broken".
+static HOTKEY_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
 pub fn run() {
+    diag::install_panic_hook();
+
     // `replymint-desktop smoke` — headless proxy check, no GUI, no mic.
     if std::env::args().nth(1).as_deref() == Some("smoke") {
         smoke();
@@ -55,7 +72,7 @@ pub fn run() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
                     if event.state() == ShortcutState::Pressed {
-                        toggle_dictation(app);
+                        safe_toggle(app);
                     }
                 })
                 .build(),
@@ -68,7 +85,9 @@ pub fn run() {
             request_ax,
             sign_in,
             sign_out,
-            fetch_me
+            fetch_me,
+            hotkey_status,
+            diagnostics_path
         ])
         .on_window_event(|window, event| {
             // Closing the settings window hides it; the app lives in the tray.
@@ -92,20 +111,28 @@ pub fn run() {
                 .item(&quit_item)
                 .build()?;
 
-            TrayIconBuilder::with_id(TRAY_ID)
-                .icon(app.default_window_icon().expect("bundle icon").clone())
+            let mut tray = TrayIconBuilder::with_id(TRAY_ID)
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id().as_ref() {
-                    "toggle" => toggle_dictation(app),
+                    "toggle" => safe_toggle(app),
                     "settings" => show_settings(app),
                     "quit" => app.exit(0),
                     _ => {}
-                })
-                .build(app)?;
+                });
+            // A missing bundle icon must not abort startup — the menu still works.
+            if let Some(icon) = app.default_window_icon() {
+                tray = tray.icon(icon.clone());
+            } else {
+                diag::log("no bundle window icon — tray built without one");
+            }
+            tray.build(app)?;
 
             let hotkey = settings::load().hotkey;
             if let Err(e) = register_hotkey(app.handle(), &hotkey) {
-                eprintln!("hotkey '{hotkey}' not registered: {e}");
+                diag::log(&format!("hotkey '{hotkey}' not registered: {e}"));
+                // Don't fail startup — open Settings so the problem is visible
+                // and fixable instead of "the hotkey just does nothing".
+                show_settings(app.handle());
             }
             Ok(())
         })
@@ -114,13 +141,40 @@ pub fn run() {
 }
 
 fn register_hotkey(app: &AppHandle, hotkey: &str) -> Result<(), String> {
-    let shortcut = Shortcut::from_str(hotkey).map_err(|e| e.to_string())?;
-    app.global_shortcut()
-        .unregister_all()
-        .map_err(|e| e.to_string())?;
-    app.global_shortcut()
-        .register(shortcut)
-        .map_err(|e| e.to_string())
+    let result = (|| {
+        let shortcut = Shortcut::from_str(hotkey).map_err(|e| e.to_string())?;
+        app.global_shortcut()
+            .unregister_all()
+            .map_err(|e| e.to_string())?;
+        app.global_shortcut()
+            .register(shortcut)
+            .map_err(|e| e.to_string())
+    })();
+    *lock_or_recover(&HOTKEY_ERROR) = result.as_ref().err().map(|e| {
+        format!("hotkey '{hotkey}' isn't active ({e}) — another app may own it; record a different one")
+    });
+    result
+}
+
+/// All user-triggered entry points come through here: a panic inside one
+/// dictation cycle becomes a logged error + a visible message, never a dead
+/// process on someone else's machine.
+fn safe_toggle(app: &AppHandle) {
+    let result = catch_unwind(AssertUnwindSafe(|| toggle_dictation(app)));
+    if let Err(panic) = result {
+        let msg: &str = panic
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| panic.downcast_ref::<&str>().copied())
+            .unwrap_or("unknown panic");
+        diag::log(&format!("dictation toggle panicked: {msg}"));
+        // Drop any half-started session so the next press starts clean.
+        if let Some(rec) = lock_or_recover(&app.state::<AppState>().session).take() {
+            rec.stop();
+        }
+        set_tray_title(app, None);
+        emit_ui(app, "error", "something went wrong — details were saved to the log (Settings shows where)");
+    }
 }
 
 fn show_settings(app: &AppHandle) {
@@ -166,7 +220,7 @@ fn toggle_dictation(app: &AppHandle) {
     let state = app.state::<AppState>();
 
     // Stop path: end capture; the closed audio channel makes the session finish.
-    if let Some(recorder) = state.session.lock().unwrap().take() {
+    if let Some(recorder) = lock_or_recover(&state.session).take() {
         recorder.stop();
         set_tray_title(app, Some("…"));
         emit_ui(app, "state", "transcribing");
@@ -192,10 +246,10 @@ fn toggle_dictation(app: &AppHandle) {
         );
     }
     let context = platform::read_context()
-        .map_err(|e| eprintln!("screen context unavailable at start: {e}"))
+        .map_err(|e| diag::log(&format!("screen context unavailable at start: {e}")))
         .ok();
     let keywords = context.as_ref().map(screen::extract_keywords).unwrap_or_default();
-    *state.context.lock().unwrap() = context;
+    *lock_or_recover(&state.context) = context;
 
     let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
     let recorder = match audio::start(tx) {
@@ -205,7 +259,7 @@ fn toggle_dictation(app: &AppHandle) {
             return;
         }
     };
-    *state.session.lock().unwrap() = Some(recorder);
+    *lock_or_recover(&state.session) = Some(recorder);
     set_tray_title(app, Some("●"));
     show_overlay(app);
     // Tell the UIs which mode this session runs in — a session in the wrong
@@ -230,7 +284,7 @@ fn toggle_dictation(app: &AppHandle) {
             SttEvent::Limit => {
                 // Per-session cap: stop the mic right away so the tray and
                 // pill read "finishing", not "still listening".
-                if let Some(rec) = app.state::<AppState>().session.lock().unwrap().take() {
+                if let Some(rec) = lock_or_recover(&app.state::<AppState>().session).take() {
                     rec.stop();
                 }
                 set_tray_title(&app, Some("…"));
@@ -249,7 +303,7 @@ fn toggle_dictation(app: &AppHandle) {
         .await;
 
         // Server-initiated end (error, audio cap): the mic may still be live.
-        if let Some(rec) = app.state::<AppState>().session.lock().unwrap().take() {
+        if let Some(rec) = lock_or_recover(&app.state::<AppState>().session).take() {
             rec.stop();
         }
 
@@ -260,7 +314,7 @@ fn toggle_dictation(app: &AppHandle) {
                     emit_ui(&app, "done", "");
                 } else {
                     emit_ui(&app, "done", &transcript);
-                    let mut context = app.state::<AppState>().context.lock().unwrap().take();
+                    let mut context = lock_or_recover(&app.state::<AppState>().context).take();
 
                     // Second chance at the screen: Electron/Chromium apps build
                     // their AX tree lazily, so the snapshot at recording start
@@ -395,7 +449,21 @@ async fn test_backend() -> Result<String, String> {
 
 #[tauri::command]
 fn toggle(app: AppHandle) {
-    toggle_dictation(&app);
+    safe_toggle(&app);
+}
+
+/// Settings polls this after load/save: Some(reason) while the hotkey isn't
+/// registered, None when it is.
+#[tauri::command]
+fn hotkey_status() -> Option<String> {
+    lock_or_recover(&HOTKEY_ERROR).clone()
+}
+
+/// Where the crash/event log lives, for the Settings footer ("send us this
+/// file when something misbehaves").
+#[tauri::command]
+fn diagnostics_path() -> Option<String> {
+    diag::log_path().map(|p| p.display().to_string())
 }
 
 /// One sign-in at a time — a second click while the browser tab is open must

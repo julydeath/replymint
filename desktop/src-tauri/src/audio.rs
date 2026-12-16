@@ -41,7 +41,7 @@ pub fn start(tx: Sender<Vec<u8>>) -> Result<Recorder, String> {
         let channels = config.channels() as usize;
         let in_rate = config.sample_rate().0;
         let mut resampler = Resampler::new(in_rate);
-        let err_fn = |e| eprintln!("mic stream error: {e}");
+        let err_fn = |e| crate::diag::log(&format!("mic stream error: {e}"));
 
         let on_mono = move |mono: &[f32]| {
             resampler.push(mono, |chunk| {

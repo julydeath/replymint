@@ -17,7 +17,9 @@ pub fn insert_text(text: &str) -> Result<Insertion, String> {
     match crate::platform::insert_direct(text) {
         Ok(()) => Ok(Insertion::Ax),
         Err(direct_err) => {
-            eprintln!("direct insertion unavailable ({direct_err}); falling back to paste");
+            crate::diag::log(&format!(
+                "direct insertion unavailable ({direct_err}); falling back to paste"
+            ));
             paste_text(text).map(|()| Insertion::Paste)
         }
     }
