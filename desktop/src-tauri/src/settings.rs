@@ -22,6 +22,9 @@ pub struct Settings {
     /// (grammar, stutters, self-corrections) before inserting. On any failure the
     /// raw transcript is inserted instead — the user's words are never lost.
     pub clean_dictation: bool,
+    /// Launch at login (tray app). Default on: a dictation hotkey that stops
+    /// working after every reboot reads as "the app is broken".
+    pub autostart: bool,
 }
 
 impl Default for Settings {
@@ -45,6 +48,7 @@ impl Default for Settings {
             hotkey: if cfg!(windows) { "ctrl+shift+space" } else { "alt+shift+space" }.into(),
             mode: "dictation".into(),
             clean_dictation: true,
+            autostart: true,
         }
     }
 }
