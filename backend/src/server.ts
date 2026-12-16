@@ -4,7 +4,11 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { z } from "zod";
 import { exchangeGoogleCode, exchangeGoogleToken, requireAuth, signOut, type AuthEnv } from "./auth.js";
+import { ADMIN_HTML } from "./admin.js";
 import {
+  adminBreakdowns,
+  adminDaily,
+  adminUsers,
   bumpSttSeconds,
   bumpSttSessions,
   bumpUsage,
@@ -235,6 +239,38 @@ app.post("/v1/reply", requireAuth, async (c) => {
   } catch (e) {
     console.error("reply generation failed:", (e as Error).message);
     return c.json({ error: "generation failed" }, 502);
+  }
+});
+
+/**
+ * Founder dashboard (P2). Gated by ADMIN_KEY (env): unset → the routes don't
+ * exist (404), so the public deployment exposes nothing by default. The key
+ * rides the query string, which is fine for a single-founder internal page
+ * served over HTTPS; rotate it by changing the env var.
+ */
+const ADMIN_KEY = process.env.ADMIN_KEY ?? "";
+const adminAuthed = (c: { req: { query: (k: string) => string | undefined; header: (k: string) => string | undefined } }) =>
+  ADMIN_KEY.length > 0 &&
+  (c.req.query("key") === ADMIN_KEY || c.req.header("x-admin-key") === ADMIN_KEY);
+
+app.get("/admin", (c) => {
+  if (!adminAuthed(c)) return c.text("not found", 404);
+  return c.html(ADMIN_HTML);
+});
+
+app.get("/admin/api/stats", async (c) => {
+  if (!adminAuthed(c)) return c.json({ error: "not found" }, 404);
+  const days = Math.min(90, Math.max(1, Number(c.req.query("days") ?? 14) || 14));
+  try {
+    const [daily, breakdowns, users] = await Promise.all([
+      adminDaily(days),
+      adminBreakdowns(days),
+      adminUsers(),
+    ]);
+    return c.json({ daily, breakdowns, users });
+  } catch (e) {
+    console.error("admin stats failed:", (e as Error).message);
+    return c.json({ error: "stats failed" }, 500);
   }
 });
 

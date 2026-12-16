@@ -256,6 +256,94 @@ export async function insertEvent(userId: string, e: UsageEvent): Promise<void> 
   `;
 }
 
+/* ---- Admin dashboard (P2): aggregates only, keyed by ADMIN_KEY in server.ts ---- */
+
+export async function adminDaily(days: number): Promise<
+  { day: string; activeUsers: number; drafts: number; sttSessions: number }[]
+> {
+  const rows = await sql()<
+    { day: string; activeUsers: number; drafts: number; sttSessions: number }[]
+  >`
+    select to_char(day, 'YYYY-MM-DD') as "day",
+           count(*) filter (where count > 0 or stt_sessions > 0)::int as "activeUsers",
+           coalesce(sum(count), 0)::int as "drafts",
+           coalesce(sum(stt_sessions), 0)::int as "sttSessions"
+    from usage_daily
+    where day > (now() at time zone 'utc')::date - ${days}::int
+    group by day order by day
+  `;
+  return rows;
+}
+
+export async function adminBreakdowns(days: number): Promise<{
+  outcomes: { key: string; count: number }[];
+  modes: { key: string; count: number }[];
+  apps: { key: string; count: number }[];
+  avgLatencyMs: number | null;
+}> {
+  await ensureEventsTable();
+  const since = sql()`created_at > now() - make_interval(days => ${days}::int)`;
+  const outcomes = await sql()<{ key: string; count: number }[]>`
+    select coalesce(outcome, 'unknown') as "key", count(*)::int as "count"
+    from events where ${since} group by 1 order by 2 desc
+  `;
+  const modes = await sql()<{ key: string; count: number }[]>`
+    select coalesce(mode, 'unknown') as "key", count(*)::int as "count"
+    from events where ${since} group by 1 order by 2 desc
+  `;
+  const apps = await sql()<{ key: string; count: number }[]>`
+    select coalesce(nullif(app_name, ''), 'unknown') as "key", count(*)::int as "count"
+    from events where ${since} group by 1 order by 2 desc limit 10
+  `;
+  const latency = await sql()<{ avg: number | null }[]>`
+    select avg(latency_ms)::int as "avg" from events
+    where ${since} and latency_ms is not null and outcome like 'inserted%'
+  `;
+  return { outcomes, modes, apps, avgLatencyMs: latency[0]?.avg ?? null };
+}
+
+export async function adminUsers(): Promise<
+  {
+    email: string;
+    role: string | null;
+    plan: string;
+    hasStyle: boolean;
+    today: number;
+    week: number;
+    lastSeen: string | null;
+  }[]
+> {
+  await ensureProfileColumns();
+  await ensureEventsTable();
+  return sql()<
+    {
+      email: string;
+      role: string | null;
+      plan: string;
+      hasStyle: boolean;
+      today: number;
+      week: number;
+      lastSeen: string | null;
+    }[]
+  >`
+    select u.email,
+           u.role,
+           u.plan,
+           (coalesce(u.style_memo, '') <> '') as "hasStyle",
+           coalesce((select count from usage_daily d
+                     where d.user_id = u.id and d.day = (now() at time zone 'utc')::date), 0)::int as "today",
+           coalesce((select sum(count) from usage_daily d
+                     where d.user_id = u.id and d.day > (now() at time zone 'utc')::date - 7), 0)::int as "week",
+           to_char(greatest(
+             (select max(e.created_at) from events e where e.user_id = u.id),
+             (select max(t.last_used_at) from tokens t where t.user_id = u.id)
+           ), 'YYYY-MM-DD HH24:MI') as "lastSeen"
+    from users u
+    order by "week" desc, u.email
+    limit 200
+  `;
+}
+
 /**
  * Website beta signups (email only, no account). The table is created lazily so a deploy
  * never has to coordinate with a manual schema migration; schema.sql documents it too.
