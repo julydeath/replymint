@@ -26,6 +26,29 @@ export interface User {
   /** Platform of the token behind this request ('android' | 'macos' | 'windows' | 'desktop');
    *  only set by userForTokenHash — absent right after sign-up, null on pre-A3 tokens. */
   platform?: string | null;
+  /** Personalization (P1): what the user does and how they write. Loaded on every
+   *  authenticated request so /v1/reply can draft in their voice with no extra query. */
+  role?: string | null;
+  styleMemo?: string | null;
+}
+
+/**
+ * Personalization columns, applied lazily exactly once per process (same pattern as
+ * insertBetaRequest): a deploy never has to coordinate with a manual Supabase migration.
+ * Failure resets the memo so the next request retries instead of wedging forever.
+ */
+let profileColumnsReady: Promise<void> | undefined;
+function ensureProfileColumns(): Promise<void> {
+  return (profileColumnsReady ??= (async () => {
+    const s = sql();
+    await s`alter table users add column if not exists role text`;
+    await s`alter table users add column if not exists style_memo text`;
+    await s`alter table users add column if not exists style_samples jsonb`;
+    await s`alter table users add column if not exists profile_updated_at timestamptz`;
+  })().catch((e) => {
+    profileColumnsReady = undefined;
+    throw e;
+  }));
 }
 
 export async function upsertUserByGoogle(
@@ -33,11 +56,12 @@ export async function upsertUserByGoogle(
   email: string,
   name: string | null
 ): Promise<User> {
+  await ensureProfileColumns();
   const rows = await sql()<User[]>`
     insert into users (google_sub, email, name)
     values (${googleSub}, ${email}, ${name})
     on conflict (google_sub) do update set email = excluded.email, name = excluded.name
-    returning id, email, name, plan
+    returning id, email, name, plan, role, style_memo as "styleMemo"
   `;
   const user = rows[0];
   if (!user) throw new Error("user upsert returned no row");
@@ -58,13 +82,66 @@ export async function insertToken(
 
 /** Look up the user for a token hash; touches last_used_at as a side effect. */
 export async function userForTokenHash(tokenHash: string): Promise<User | null> {
+  await ensureProfileColumns();
   const rows = await sql()<User[]>`
     update tokens set last_used_at = now()
     from users
     where tokens.token_hash = ${tokenHash} and users.id = tokens.user_id
-    returning users.id, users.email, users.name, users.plan, tokens.platform
+    returning users.id, users.email, users.name, users.plan, tokens.platform,
+              users.role, users.style_memo as "styleMemo"
   `;
   return rows[0] ?? null;
+}
+
+/** The full profile for the Settings UI: role, memo, and the samples behind it. */
+export async function getProfile(
+  userId: string
+): Promise<{ role: string | null; styleMemo: string | null; samples: string[] }> {
+  await ensureProfileColumns();
+  const rows = await sql()<
+    { role: string | null; styleMemo: string | null; samples: string[] | string | null }[]
+  >`
+    select role, style_memo as "styleMemo", style_samples as "samples"
+    from users where id = ${userId}
+  `;
+  const row = rows[0];
+  // Through pgbouncer's simple protocol, jsonb can come back as its text form.
+  let samples = row?.samples ?? [];
+  if (typeof samples === "string") {
+    try {
+      samples = JSON.parse(samples) as string[];
+    } catch {
+      samples = [];
+    }
+  }
+  if (!Array.isArray(samples)) samples = [];
+  return {
+    role: row?.role ?? null,
+    styleMemo: row?.styleMemo ?? null,
+    samples,
+  };
+}
+
+/** Partial profile update — only the fields that were sent change. */
+export async function saveProfile(
+  userId: string,
+  p: { role?: string; samples?: string[]; memo?: string }
+): Promise<void> {
+  await ensureProfileColumns();
+  const s = sql();
+  if (p.role !== undefined) {
+    await s`update users set role = ${p.role}, profile_updated_at = now() where id = ${userId}`;
+  }
+  if (p.samples !== undefined) {
+    await s`
+      update users set style_samples = ${JSON.stringify(p.samples)}::jsonb,
+                       profile_updated_at = now()
+      where id = ${userId}
+    `;
+  }
+  if (p.memo !== undefined) {
+    await s`update users set style_memo = ${p.memo}, profile_updated_at = now() where id = ${userId}`;
+  }
 }
 
 export async function deleteToken(tokenHash: string): Promise<void> {

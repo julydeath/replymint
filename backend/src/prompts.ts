@@ -1,5 +1,46 @@
 import type { ReplyBrain, ReplyRequest } from "./types.js";
 
+/** Personalization carried by the authenticated user row (db.ts User). */
+export interface UserProfile {
+  role?: string | null;
+  styleMemo?: string | null;
+}
+
+/**
+ * What each role usually writes, so a draft starts from the right defaults even
+ * before any style samples exist. Keyed by the role ids /v1/profile accepts.
+ */
+const ROLE_NOTES: Record<string, string> = {
+  recruiter:
+    "The user works in recruiting / HR. Their messages are usually candidate outreach, interview scheduling, polite rejections, offer follow-ups, and LinkedIn notes. Write warm, clear, and respectful of the candidate; be specific about next steps; never invent compensation, titles, dates, or decisions that are not in the context.",
+  sales:
+    "The user works in sales. Their messages are usually prospect outreach, follow-ups, pricing discussions, and deal coordination. Be confident and concise, always end with a clear next step, and never invent prices, discounts, or commitments that are not in the context.",
+  founder:
+    "The user runs a company. Their messages span investors, customers, hiring, and partners. Default to direct, warm, and brief; protect their time by proposing concrete options instead of open questions.",
+  support:
+    "The user handles customer support. Lead with acknowledgment of the customer's issue, be precise about what happens next and when, and never promise refunds, fixes, or timelines that are not in the context.",
+};
+
+/**
+ * The user's own voice, stitched into the system prompt. The memo is distilled
+ * from real sent messages (buildStyleUser below), so following it is what makes
+ * a draft read "written by me" instead of "written by an AI".
+ */
+function profileLines(profile?: UserProfile | null): string[] {
+  if (!profile) return [];
+  const lines: string[] = [];
+  const note = profile.role ? ROLE_NOTES[profile.role] : undefined;
+  if (note) lines.push(note);
+  const memo = profile.styleMemo?.trim();
+  if (memo) {
+    lines.push(
+      "WRITING STYLE — distilled from the user's own sent messages. Every draft must sound like the user wrote it themselves; when style and these instructions conflict on tone, the style wins:",
+      memo
+    );
+  }
+  return lines;
+}
+
 /**
  * The system prompt is the same shape for both tiers, with a professional add-on.
  * The critical rule everywhere: output ONLY the reply text, because the Android
@@ -9,7 +50,11 @@ import type { ReplyBrain, ReplyRequest } from "./types.js";
  * assistant. Sharing the reply persona made the model ANSWER dictated questions
  * ("how fast does earth rotate") instead of transcribing them.
  */
-export function buildSystem(mode: ReplyRequest["mode"], action?: ReplyRequest["action"]): string {
+export function buildSystem(
+  mode: ReplyRequest["mode"],
+  action?: ReplyRequest["action"],
+  profile?: UserProfile | null
+): string {
   if (action === "dictate") {
     return [
       "You are a dictation cleanup engine. The user spoke text aloud; your output is inserted into the focused text field as the user's own words.",
@@ -39,7 +84,33 @@ export function buildSystem(mode: ReplyRequest["mode"], action?: ReplyRequest["a
     base.push("Keep replies quick, friendly, and grounded only in the visible screen.");
   }
 
+  // Dictate never reaches here (returned above): cleanup must preserve the
+  // spoken words, so the style memo applies only where we draft new text.
+  base.push(...profileLines(profile));
+
   return base.join("\n");
+}
+
+/**
+ * Style distillation (P1): turns 1-3 of the user's real sent emails into a short
+ * memo buildSystem can inject on every draft. Style only, never content — the
+ * memo is stored and shown back to the user, so it must contain no personal
+ * facts from the samples.
+ */
+export function buildStyleSystem(): string {
+  return [
+    "You are a writing-style analyst. You will receive one to three messages the user actually sent.",
+    "Return a compact style memo (at most 10 short bullet lines, each starting with '- ') that lets another writer produce new messages indistinguishable from this user's writing.",
+    "Cover only what the samples show: greeting and sign-off habits, sentence length and rhythm, formality, warmth, directness, paragraphing, punctuation and emoji habits, characteristic words or phrasings, and anything they notably avoid.",
+    "STYLE ONLY: never include names, companies, projects, dates, numbers, or any facts from the samples — the memo must be reusable for any topic.",
+    "Output ONLY the bullet lines: no preamble, no headings, no explanation.",
+  ].join("\n");
+}
+
+export function buildStyleUser(samples: string[]): string {
+  const parts = samples.map((s, i) => `[SENT MESSAGE ${i + 1}]\n${s.trim()}`);
+  parts.push("[TASK]\nWrite the style memo per your rules.");
+  return parts.join("\n\n");
 }
 
 /** Assemble the per-request context the model drafts from. */

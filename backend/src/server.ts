@@ -8,14 +8,16 @@ import {
   bumpSttSeconds,
   bumpSttSessions,
   bumpUsage,
+  getProfile,
   insertBetaRequest,
   pingDb,
+  saveProfile,
   todaySttUsage,
   todayUsage,
   type User,
 } from "./db.js";
 import { generateReply } from "./llm.js";
-import { buildSystem, buildUser } from "./prompts.js";
+import { buildStyleSystem, buildStyleUser, buildSystem, buildUser } from "./prompts.js";
 import { openSttSession, type SttSession } from "./stt.js";
 import { ReplyRequestSchema, SttConfigSchema, SttControlSchema, type SttConfig } from "./types.js";
 
@@ -94,7 +96,65 @@ app.get("/v1/me", requireAuth, async (c) => {
     dailyLimit: FREE_DAILY_LIMIT,
     sttTodayCount: stt.sessions,
     sttDailyLimit: FREE_STT_DAILY_LIMIT,
+    role: user.role ?? null,
+    hasStyle: Boolean(user.styleMemo?.trim()),
   });
+});
+
+/**
+ * Personalization (P1). GET returns the stored profile for the Settings UI;
+ * POST updates role and/or writing samples. When samples arrive, the style memo
+ * is re-distilled with the cheap model and stored — from then on every draft
+ * carries the user's own voice. Distillation failure is non-fatal: role and
+ * samples still save, and the next sample submission retries.
+ */
+const ProfileSchema = z.object({
+  role: z.enum(["recruiter", "sales", "founder", "support", "other"]).nullish(),
+  sampleEmails: z.array(z.string().trim().min(40).max(8000)).min(1).max(3).nullish(),
+});
+
+app.get("/v1/profile", requireAuth, async (c) => {
+  return c.json(await getProfile(c.var.user.id));
+});
+
+app.post("/v1/profile", requireAuth, async (c) => {
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: "invalid json" }, 400);
+  }
+  const parsed = ProfileSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: "invalid request", details: parsed.error.flatten() }, 422);
+  }
+  const { role, sampleEmails } = parsed.data;
+  if (role == null && sampleEmails == null) {
+    return c.json({ error: "nothing to update" }, 400);
+  }
+
+  let memo: string | undefined;
+  let memoError = false;
+  if (sampleEmails?.length) {
+    try {
+      memo = await generateReply({
+        mode: "personal", // cheap, fast model — a memo is a tiny generation
+        system: buildStyleSystem(),
+        user: buildStyleUser(sampleEmails),
+      });
+    } catch (e) {
+      memoError = true;
+      console.error("style distillation failed:", (e as Error).message);
+    }
+  }
+
+  await saveProfile(c.var.user.id, {
+    role: role ?? undefined,
+    samples: sampleEmails ?? undefined,
+    memo,
+  });
+  const profile = await getProfile(c.var.user.id);
+  return c.json({ ...profile, memoUpdated: memo !== undefined, memoError });
 });
 
 /**
@@ -133,7 +193,7 @@ app.post("/v1/reply", requireAuth, async (c) => {
   try {
     const draft = await generateReply({
       mode: req.mode,
-      system: buildSystem(req.mode, req.action),
+      system: buildSystem(req.mode, req.action, user),
       user: buildUser(req, brain),
     });
     if (!draft) return c.json({ error: "empty draft" }, 502);

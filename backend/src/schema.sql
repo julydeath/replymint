@@ -39,6 +39,14 @@ alter table usage_daily add column if not exists stt_sessions int not null defau
 alter table users add column if not exists plan text not null default 'free'
   check (plan in ('free', 'pro'));
 
+-- Personalization (P1): who the user is and how they write. The backend also
+-- applies these lazily (db.ts ensureProfileColumns) so deploys never wait on a
+-- manual migration; listed here for reference.
+alter table users add column if not exists role text;                -- 'recruiter'|'sales'|'founder'|'support'|'other'
+alter table users add column if not exists style_memo text;          -- distilled writing-style memo, injected into prompts
+alter table users add column if not exists style_samples jsonb;      -- the 1-3 sent emails the memo was distilled from
+alter table users add column if not exists profile_updated_at timestamptz;
+
 -- Website beta signups (created lazily by the backend as well; listed here for reference).
 create table if not exists beta_requests (
   email      text not null,
