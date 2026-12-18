@@ -52,12 +52,12 @@ android {
             // android/gradle.properties (or -P on the command line) and run
             // `adb reverse tcp:8787 tcp:8787` to tunnel the phone's 127.0.0.1 to the host.
             val debugBaseUrl = (project.findProperty("replymint.debugBaseUrl") as? String)
-                ?: "https://replymint-um33.onrender.com"
+                ?: "https://replymint-production.up.railway.app"
             buildConfigField("String", "BASE_URL", "\"$debugBaseUrl\"")
             isMinifyEnabled = false
         }
         release {
-            buildConfigField("String", "BASE_URL", "\"https://replymint-um33.onrender.com\"")
+            buildConfigField("String", "BASE_URL", "\"https://replymint-production.up.railway.app\"")
             isMinifyEnabled = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

@@ -35,7 +35,7 @@ impl Default for Settings {
             backend_url: if cfg!(debug_assertions) {
                 "http://localhost:8787"
             } else {
-                "https://replymint-um33.onrender.com"
+                "https://replymint-production.up.railway.app"
             }
             .into(),
             token: String::new(),

@@ -30,7 +30,7 @@ gh release create v0.1.0 --title "ReplyMint 0.1.0" \
 ## Android beta / Windows waitlist flow
 
 The Android and Windows buttons open an email-capture modal that POSTs to
-`https://replymint-um33.onrender.com/v1/beta/request` (unauthenticated, CORS-open).
+`https://replymint-production.up.railway.app/v1/beta/request` (unauthenticated, CORS-open).
 Signups land in the `beta_requests` table (email, platform, created_at) in Supabase —
 check it in the Supabase dashboard, or:
 
