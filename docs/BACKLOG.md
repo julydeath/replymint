@@ -50,7 +50,7 @@ Ordered roughly by dependency/priority. See [ROADMAP.md](ROADMAP.md) for the big
 
 ### A5 · Backend production deploy
 - [x] A5.1 DECISION: Render
-- [x] A5.2 Deployed: `https://replymint-um33.onrender.com` (custom domain later)
+- [x] A5.2 Deployed: `https://replymint-production.up.railway.app` (custom domain later)
 - [x] A5.3 Prod secrets on Render (`ANTHROPIC_API_KEY`; add `DATABASE_URL`, `GOOGLE_WEB_CLIENT_ID`, `FREE_DAILY_LIMIT`)
 - [x] A5.4 Release build points at prod URL; cleartext stays debug-only
 - [ ] A5.5 Privacy-safe error logging / uptime monitoring

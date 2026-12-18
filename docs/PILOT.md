@@ -6,13 +6,17 @@ like them**, and we watch the dashboard's insert-success and usage numbers.
 
 ## 1. Before inviting anyone (founder checklist)
 
-- [ ] Render: resume the backend service (paid plan).
-- [ ] Render env vars:
+- [x] Railway: backend deployed at `https://replymint-production.up.railway.app`
+  (root directory `backend`, start command `npm start`, hobby plan).
+- [ ] Supabase: restore the project if paused (free projects pause after a week
+  idle) — check `https://replymint-production.up.railway.app/health/db`.
+- [ ] Railway env vars:
   - `ADMIN_KEY` — any long random string; your dashboard is then at
-    `https://replymint-um33.onrender.com/admin?key=<that string>`.
+    `https://replymint-production.up.railway.app/admin?key=<that string>`.
   - `FREE_LIMIT_EXEMPT_EMAILS` — comma-separated Gmail addresses of all
     testers (uncapped drafts + STT during the pilot).
-- [ ] Merge to `main`, then tag a release build:
+- [x] Merge to `main` (PR #2, merged 18 Dec).
+- [ ] Tag a release build:
   `git tag desktop-v0.2.0 && git push origin desktop-v0.2.0`
   — CI attaches the Windows installer and the universal macOS DMG to the
   fixed `windows-latest` / `macos-latest` releases the website links to.
