@@ -4,18 +4,25 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { z } from "zod";
 import { exchangeGoogleCode, exchangeGoogleToken, requireAuth, signOut, type AuthEnv } from "./auth.js";
+import { ADMIN_HTML } from "./admin.js";
 import {
+  adminBreakdowns,
+  adminDaily,
+  adminUsers,
   bumpSttSeconds,
   bumpSttSessions,
   bumpUsage,
+  getProfile,
   insertBetaRequest,
+  insertEvent,
   pingDb,
+  saveProfile,
   todaySttUsage,
   todayUsage,
   type User,
 } from "./db.js";
 import { generateReply } from "./llm.js";
-import { buildSystem, buildUser } from "./prompts.js";
+import { buildStyleSystem, buildStyleUser, buildSystem, buildUser } from "./prompts.js";
 import { openSttSession, type SttSession } from "./stt.js";
 import { ReplyRequestSchema, SttConfigSchema, SttControlSchema, type SttConfig } from "./types.js";
 
@@ -94,7 +101,97 @@ app.get("/v1/me", requireAuth, async (c) => {
     dailyLimit: FREE_DAILY_LIMIT,
     sttTodayCount: stt.sessions,
     sttDailyLimit: FREE_STT_DAILY_LIMIT,
+    role: user.role ?? null,
+    hasStyle: Boolean(user.styleMemo?.trim()),
   });
+});
+
+/**
+ * Personalization (P1). GET returns the stored profile for the Settings UI;
+ * POST updates role and/or writing samples. When samples arrive, the style memo
+ * is re-distilled with the cheap model and stored — from then on every draft
+ * carries the user's own voice. Distillation failure is non-fatal: role and
+ * samples still save, and the next sample submission retries.
+ */
+const ProfileSchema = z.object({
+  role: z.enum(["recruiter", "sales", "founder", "support", "other"]).nullish(),
+  sampleEmails: z.array(z.string().trim().min(40).max(8000)).min(1).max(3).nullish(),
+});
+
+app.get("/v1/profile", requireAuth, async (c) => {
+  return c.json(await getProfile(c.var.user.id));
+});
+
+app.post("/v1/profile", requireAuth, async (c) => {
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: "invalid json" }, 400);
+  }
+  const parsed = ProfileSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: "invalid request", details: parsed.error.flatten() }, 422);
+  }
+  const { role, sampleEmails } = parsed.data;
+  if (role == null && sampleEmails == null) {
+    return c.json({ error: "nothing to update" }, 400);
+  }
+
+  let memo: string | undefined;
+  let memoError = false;
+  if (sampleEmails?.length) {
+    try {
+      memo = await generateReply({
+        mode: "personal", // cheap, fast model — a memo is a tiny generation
+        system: buildStyleSystem(),
+        user: buildStyleUser(sampleEmails),
+      });
+    } catch (e) {
+      memoError = true;
+      console.error("style distillation failed:", (e as Error).message);
+    }
+  }
+
+  await saveProfile(c.var.user.id, {
+    role: role ?? undefined,
+    samples: sampleEmails ?? undefined,
+    memo,
+  });
+  const profile = await getProfile(c.var.user.id);
+  return c.json({ ...profile, memoUpdated: memo !== undefined, memoError });
+});
+
+/**
+ * POST /v1/events — the learning loop's raw material (P2). One row per
+ * dictation cycle: what mode, which app, how it landed. Labels and lengths
+ * only — the schema has no column that could hold content. Fire-and-forget
+ * from clients; errors are 200-swallowed so telemetry can never break dictation.
+ */
+const EventSchema = z.object({
+  platform: z.enum(["windows", "macos", "android"]).nullish(),
+  mode: z.string().max(32).nullish(),
+  appName: z.string().max(120).nullish(),
+  outcome: z.string().max(32).nullish(),
+  hadContext: z.boolean().nullish(),
+  draftChars: z.number().int().min(0).max(1_000_000).nullish(),
+  latencyMs: z.number().int().min(0).max(600_000).nullish(),
+});
+app.post("/v1/events", requireAuth, async (c) => {
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ ok: false }, 200);
+  }
+  const parsed = EventSchema.safeParse(body);
+  if (!parsed.success) return c.json({ ok: false }, 200);
+  try {
+    await insertEvent(c.var.user.id, parsed.data);
+  } catch (e) {
+    console.error("event insert failed:", (e as Error).message);
+  }
+  return c.json({ ok: true });
 });
 
 /**
@@ -133,7 +230,7 @@ app.post("/v1/reply", requireAuth, async (c) => {
   try {
     const draft = await generateReply({
       mode: req.mode,
-      system: buildSystem(req.mode, req.action),
+      system: buildSystem(req.mode, req.action, user),
       user: buildUser(req, brain),
     });
     if (!draft) return c.json({ error: "empty draft" }, 502);
@@ -142,6 +239,38 @@ app.post("/v1/reply", requireAuth, async (c) => {
   } catch (e) {
     console.error("reply generation failed:", (e as Error).message);
     return c.json({ error: "generation failed" }, 502);
+  }
+});
+
+/**
+ * Founder dashboard (P2). Gated by ADMIN_KEY (env): unset → the routes don't
+ * exist (404), so the public deployment exposes nothing by default. The key
+ * rides the query string, which is fine for a single-founder internal page
+ * served over HTTPS; rotate it by changing the env var.
+ */
+const ADMIN_KEY = process.env.ADMIN_KEY ?? "";
+const adminAuthed = (c: { req: { query: (k: string) => string | undefined; header: (k: string) => string | undefined } }) =>
+  ADMIN_KEY.length > 0 &&
+  (c.req.query("key") === ADMIN_KEY || c.req.header("x-admin-key") === ADMIN_KEY);
+
+app.get("/admin", (c) => {
+  if (!adminAuthed(c)) return c.text("not found", 404);
+  return c.html(ADMIN_HTML);
+});
+
+app.get("/admin/api/stats", async (c) => {
+  if (!adminAuthed(c)) return c.json({ error: "not found" }, 404);
+  const days = Math.min(90, Math.max(1, Number(c.req.query("days") ?? 14) || 14));
+  try {
+    const [daily, breakdowns, users] = await Promise.all([
+      adminDaily(days),
+      adminBreakdowns(days),
+      adminUsers(),
+    ]);
+    return c.json({ daily, breakdowns, users });
+  } catch (e) {
+    console.error("admin stats failed:", (e as Error).message);
+    return c.json({ error: "stats failed" }, 500);
   }
 });
 

@@ -215,6 +215,60 @@ pub async fn fetch_me(backend_url: &str, token: &str) -> Result<MeResponse, Stri
     resp.json().await.map_err(|e| format!("me response: {e}"))
 }
 
+/// GET /v1/profile — role, style memo, and the samples it was distilled from.
+/// Passed to the settings UI as raw JSON; the UI owns the rendering.
+pub async fn fetch_profile(backend_url: &str, token: &str) -> Result<serde_json::Value, String> {
+    let client = http_client()?;
+    let resp = client
+        .get(format!("{}/v1/profile", backend_url.trim_end_matches('/')))
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|e| format!("profile request: {e}"))?;
+    if resp.status().as_u16() == 401 {
+        return Err("unauthorized".into());
+    }
+    if !resp.status().is_success() {
+        return Err(format!("profile failed ({})", resp.status()));
+    }
+    resp.json().await.map_err(|e| format!("profile response: {e}"))
+}
+
+/// POST /v1/profile — role and/or sample emails. Style distillation runs
+/// server-side, so this call can take a few seconds when samples are sent.
+pub async fn save_profile(
+    backend_url: &str,
+    token: &str,
+    role: Option<String>,
+    sample_emails: Option<Vec<String>>,
+) -> Result<serde_json::Value, String> {
+    let mut body = serde_json::Map::new();
+    if let Some(role) = role {
+        body.insert("role".into(), serde_json::Value::String(role));
+    }
+    if let Some(samples) = sample_emails {
+        body.insert(
+            "sampleEmails".into(),
+            serde_json::Value::Array(samples.into_iter().map(serde_json::Value::String).collect()),
+        );
+    }
+    let client = http_client()?;
+    let resp = client
+        .post(format!("{}/v1/profile", backend_url.trim_end_matches('/')))
+        .bearer_auth(token)
+        .json(&serde_json::Value::Object(body))
+        .send()
+        .await
+        .map_err(|e| format!("profile save: {e}"))?;
+    if resp.status().as_u16() == 401 {
+        return Err("unauthorized".into());
+    }
+    if !resp.status().is_success() {
+        return Err(format!("profile save failed ({})", resp.status()));
+    }
+    resp.json().await.map_err(|e| format!("profile response: {e}"))
+}
+
 /// Best-effort server-side revoke; local state is cleared regardless.
 pub async fn sign_out(backend_url: &str, token: &str) {
     if let Ok(client) = http_client() {

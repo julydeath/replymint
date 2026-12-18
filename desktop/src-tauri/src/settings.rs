@@ -22,6 +22,9 @@ pub struct Settings {
     /// (grammar, stutters, self-corrections) before inserting. On any failure the
     /// raw transcript is inserted instead — the user's words are never lost.
     pub clean_dictation: bool,
+    /// Launch at login (tray app). Default on: a dictation hotkey that stops
+    /// working after every reboot reads as "the app is broken".
+    pub autostart: bool,
 }
 
 impl Default for Settings {
@@ -37,10 +40,15 @@ impl Default for Settings {
             .into(),
             token: String::new(),
             email: String::new(),
-            // Alt+Space is the window-menu key on Windows — don't shadow it there.
-            hotkey: if cfg!(windows) { "ctrl+alt+space" } else { "alt+space" }.into(),
+            // Collision-picked defaults: Alt+Space is ChatGPT's global hotkey on
+            // macOS (and the window-menu key on Windows); Ctrl+Alt+Space is the
+            // Claude desktop app's on Windows. Shadowing an AI assistant our
+            // users likely run means one of the two apps silently loses its
+            // hotkey — so the default is a combo none of the popular ones use.
+            hotkey: if cfg!(windows) { "ctrl+shift+space" } else { "alt+shift+space" }.into(),
             mode: "dictation".into(),
             clean_dictation: true,
+            autostart: true,
         }
     }
 }

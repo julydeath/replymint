@@ -39,6 +39,30 @@ alter table usage_daily add column if not exists stt_sessions int not null defau
 alter table users add column if not exists plan text not null default 'free'
   check (plan in ('free', 'pro'));
 
+-- Personalization (P1): who the user is and how they write. The backend also
+-- applies these lazily (db.ts ensureProfileColumns) so deploys never wait on a
+-- manual migration; listed here for reference.
+alter table users add column if not exists role text;                -- 'recruiter'|'sales'|'founder'|'support'|'other'
+alter table users add column if not exists style_memo text;          -- distilled writing-style memo, injected into prompts
+alter table users add column if not exists style_samples jsonb;      -- the 1-3 sent emails the memo was distilled from
+alter table users add column if not exists profile_updated_at timestamptz;
+
+-- Usage events (P2): labels/lengths only, never content (created lazily too).
+create table if not exists events (
+  id          bigint generated always as identity primary key,
+  user_id     uuid not null references users(id) on delete cascade,
+  created_at  timestamptz not null default now(),
+  platform    text,        -- windows | macos | android
+  mode        text,        -- dictation | dictation+polish | assistant
+  app_name    text,        -- focused app at insertion (no content)
+  outcome     text,        -- inserted_ax | inserted_paste | insert_failed | empty | draft_failed
+  had_context boolean,     -- was screen context readable
+  draft_chars int,         -- length of inserted text (count only)
+  latency_ms  int          -- transcript-done -> inserted
+);
+create index if not exists events_user_time on events (user_id, created_at);
+create index if not exists events_time on events (created_at);
+
 -- Website beta signups (created lazily by the backend as well; listed here for reference).
 create table if not exists beta_requests (
   email      text not null,
