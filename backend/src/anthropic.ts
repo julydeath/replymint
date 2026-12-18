@@ -20,14 +20,15 @@ function getClient(): Anthropic {
  * This is the paid-tier lever, not an arbitrary downgrade.
  */
 export const MODEL = {
-  personal: "claude-haiku-4-5",
-  professional: "claude-opus-5",
+  personal: "claude-haiku-5-5",
+  professional: "claude-opus-5-5",
 } as const;
 
 /**
- * One short reply. We disable thinking on the professional (Opus 5) call:
- * this is a tool-less, short-output drafting task, so thinking would only add
+ * One short reply. Low effort on the professional (Opus 5.5) call: this is a
+ * tool-less, short-output drafting task, so deep thinking would only add
  * latency, cost, and truncation risk (max_tokens caps thinking + text together).
+ * Opus 5.5 rejects thinking {type:"disabled"} with a 400 — effort is the knob.
  * The "output only the reply text" system rule plus the shared strip keep it clean.
  */
 export async function anthropicReply(opts: {
@@ -43,9 +44,9 @@ export async function anthropicReply(opts: {
     max_tokens: 4096,
     system: opts.system,
     messages: [{ role: "user", content: opts.user }],
-    // Opus 5 thinks by default; turn it off for this short reply task.
-    // Haiku 4.5 defaults to no thinking, so nothing to set there.
-    ...(isPro ? { thinking: { type: "disabled" as const } } : {}),
+    // Opus 5.5 always thinks (adaptive); keep it shallow for this short task.
+    // Haiku 5.5 defaults to effort "medium", which is fine as-is.
+    ...(isPro ? { output_config: { effort: "low" as const } } : {}),
   });
 
   const text = message.content
